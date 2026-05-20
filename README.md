@@ -3,6 +3,17 @@
 A Flutter web-only face liveness scaffold based on the behavior of
 `ugx-face-liveness@1.0.0`.
 
+## Platform Baseline
+
+- Flutter: `>=3.44.0`
+- Dart: `>=3.12.0 <4.0.0`
+- Web bindings: `package:web`
+- JS bridge: `dart:js_interop` and `dart:js_interop_unsafe`
+
+The implementation does not use `dart:html` or `dart:js`. Those older web
+libraries are deprecated in current Dart; `package:web` is the supported path
+for browser APIs.
+
 The package uses browser camera APIs, `face-api.js`, and face-api model assets
 to guide a user through:
 

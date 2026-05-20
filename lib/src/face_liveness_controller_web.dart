@@ -1,9 +1,10 @@
 import 'dart:async';
-import 'dart:html' as html;
-import 'dart:js' as js;
-import 'dart:js_util' as js_util;
+import 'dart:js_interop';
+import 'dart:js_interop_unsafe';
 import 'dart:typed_data';
 import 'dart:ui_web' as ui_web;
+
+import 'package:web/web.dart' as web;
 
 import 'face_liveness_controller.dart';
 import 'liveness_math.dart';
@@ -37,17 +38,19 @@ class WebFaceLivenessController implements FaceLivenessController {
   final FaceLivenessCompleted onCompleted;
   final FaceDetectionStatusChanged onFaceDetectionStatusChanged;
 
-  final html.VideoElement _video = html.VideoElement();
-  final html.CanvasElement _canvas = html.CanvasElement();
+  final web.HTMLVideoElement _video =
+      web.document.createElement('video') as web.HTMLVideoElement;
+  final web.HTMLCanvasElement _canvas =
+      web.document.createElement('canvas') as web.HTMLCanvasElement;
   final LivenessStabilityTracker _stabilityTracker = LivenessStabilityTracker();
 
   late final String _viewType;
-  html.MediaStream? _stream;
-  html.MediaRecorder? _mediaRecorder;
-  final List<html.Blob> _recordedChunks = [];
-  Completer<html.Blob?>? _recordingStopCompleter;
-  html.Blob? _snapshotBlob;
-  html.Blob? _videoBlob;
+  web.MediaStream? _stream;
+  JSObject? _mediaRecorder;
+  final List<web.Blob> _recordedChunks = [];
+  Completer<web.Blob?>? _recordingStopCompleter;
+  web.Blob? _snapshotBlob;
+  web.Blob? _videoBlob;
   Timer? _detectionTimer;
   bool _isDetecting = false;
   bool _isRecoveringCamera = false;
@@ -116,7 +119,7 @@ class WebFaceLivenessController implements FaceLivenessController {
     _stopFaceDetection();
     _stream?.getTracks().forEach((track) => track.stop());
     if (_state.snapshotObjectUrl != null) {
-      html.Url.revokeObjectUrl(_state.snapshotObjectUrl!);
+      web.URL.revokeObjectURL(_state.snapshotObjectUrl!);
     }
   }
 
@@ -127,64 +130,82 @@ class WebFaceLivenessController implements FaceLivenessController {
   }
 
   Future<void> _startCamera() async {
-    final mediaDevices = html.window.navigator.mediaDevices;
+    final mediaDevices = web.window.navigator.mediaDevices;
     if (mediaDevices == null) {
       throw StateError('Browser mediaDevices API is unavailable.');
     }
 
-    _stream = await mediaDevices.getUserMedia({
+    final constraints = {
       'video': {
         'facingMode': 'user',
         'width': {'ideal': 1280, 'min': 640},
         'height': {'ideal': 720, 'min': 480},
       },
       'audio': false,
-    });
+    }.jsify() as JSObject;
+    final streamPromise = (mediaDevices as JSObject)
+        .callMethod<JSPromise<web.MediaStream>>('getUserMedia'.toJS, constraints);
+    _stream = await streamPromise.toDart;
     _video.srcObject = _stream;
-    await _video.onLoadedMetadata.first;
-    await _video.play();
+    if (_video.readyState == 0) {
+      await _waitForEvent(_video, 'loadedmetadata');
+    }
+    await _video.play().toDart;
     _setState(_state.copyWith(isCameraReady: true));
   }
 
   void _startRecording() {
     if (!options.recordVideo || _stream == null) {
-      _recordingStopCompleter = Completer<html.Blob?>()..complete(null);
+      _recordingStopCompleter = Completer<web.Blob?>()..complete(null);
       return;
     }
 
     try {
       final vp9 = 'video/webm;codecs=vp9';
       final vp8 = 'video/webm;codecs=vp8';
-      final mimeType = html.MediaRecorder.isTypeSupported(vp9)
+      final mediaRecorderCtor =
+          globalContext.getProperty<JSObject>('MediaRecorder'.toJS);
+      final mimeType = mediaRecorderCtor.callMethod<JSBoolean>(
+        'isTypeSupported'.toJS,
+        vp9.toJS,
+      ).toDart
           ? vp9
-          : html.MediaRecorder.isTypeSupported(vp8)
+          : mediaRecorderCtor.callMethod<JSBoolean>(
+              'isTypeSupported'.toJS,
+              vp8.toJS,
+            ).toDart
               ? vp8
               : '';
 
       _recordedChunks.clear();
-      _recordingStopCompleter = Completer<html.Blob?>();
+      _recordingStopCompleter = Completer<web.Blob?>();
       _mediaRecorder = mimeType.isEmpty
-          ? html.MediaRecorder(_stream!)
-          : html.MediaRecorder(_stream!, {'mimeType': mimeType});
-      _mediaRecorder!.addEventListener('dataavailable', (event) {
-        final blobEvent = event as html.BlobEvent;
-        final data = blobEvent.data;
+          ? mediaRecorderCtor.callAsConstructor<JSObject>(_stream!)
+          : mediaRecorderCtor.callAsConstructor<JSObject>(
+              _stream!,
+              {'mimeType': mimeType}.jsify() as JSObject,
+            );
+      _addEventListener(_mediaRecorder!, 'dataavailable', (event) {
+        final data = (event as JSObject).getProperty<web.Blob?>('data'.toJS);
         if (data != null && data.size > 0) {
           _recordedChunks.add(data);
         }
       });
-      _mediaRecorder!.addEventListener('stop', (_) {
+      _addEventListener(_mediaRecorder!, 'stop', (_) {
         _videoBlob = _recordedChunks.isEmpty
             ? null
-            : html.Blob(_recordedChunks, _mediaRecorder!.mimeType);
+            : _createBlob(
+                _recordedChunks,
+                _mediaRecorder!.getProperty<JSString>('mimeType'.toJS).toDart,
+              );
         if (!(_recordingStopCompleter?.isCompleted ?? true)) {
           _recordingStopCompleter!.complete(_videoBlob);
         }
       });
-      _mediaRecorder!.start();
+      _mediaRecorder!.callMethod<JSAny?>('start'.toJS);
     } catch (_) {
       _videoBlob = null;
-      _recordingStopCompleter = Completer<html.Blob?>()..complete(null);
+      _recordingStopCompleter = Completer<web.Blob?>()..complete(null);
     }
   }
 
@@ -195,10 +216,11 @@ class WebFaceLivenessController implements FaceLivenessController {
     _video.srcObject = null;
   }
 
-  Future<html.Blob?> _stopRecording() async {
+  Future<web.Blob?> _stopRecording() async {
     final recorder = _mediaRecorder;
-    if (recorder != null && recorder.state != 'inactive') {
-      recorder.stop();
+    if (recorder != null &&
+        recorder.getProperty<JSString>('state'.toJS).toDart != 'inactive') {
+      recorder.callMethod<JSAny?>('stop'.toJS);
     }
     return _recordingStopCompleter?.future ?? Future.value(_videoBlob);
   }
@@ -234,8 +256,18 @@ class WebFaceLivenessController implements FaceLivenessController {
       _canvas
         ..width = _video.videoWidth
         ..height = _video.videoHeight;
-      final context = _canvas.context2D;
-      context.drawImageScaled(_video, 0, 0, _canvas.width!, _canvas.height!);
+      final context = _canvas.getContext('2d') as web.CanvasRenderingContext2D?;
+      if (context == null) {
+        return;
+      }
+      (context as JSObject).callMethod<JSAny?>(
+        'drawImage'.toJS,
+        _video,
+        0.toJS,
+        0.toJS,
+        _canvas.width.toJS,
+        _canvas.height.toJS,
+      );
 
       final detections = await _runFaceApiDetection();
       final detectionResult = _processFaceDetections(detections);
@@ -303,30 +335,32 @@ class WebFaceLivenessController implements FaceLivenessController {
   }
 
   Future<List<Object>> _runFaceApiDetection() async {
-    final faceapi = js.context['faceapi'];
-    final optionsObject = js_util.callConstructor<Object>(
-      js_util.getProperty<Object>(faceapi, 'TinyFaceDetectorOptions'),
-      [
-        js_util.jsify({
+    final faceapi = globalContext.getProperty<JSObject>('faceapi'.toJS);
+    final detectorOptionsCtor =
+        faceapi.getProperty<JSObject>('TinyFaceDetectorOptions'.toJS);
+    final optionsObject = detectorOptionsCtor.callAsConstructor<JSObject>(
+      {
           'inputSize': 224,
           'scoreThreshold': options.scoreThreshold,
-        }),
-      ],
+        }.jsify() as JSObject,
     );
 
-    final query = js_util.callMethod<Object>(
-      faceapi,
-      'detectAllFaces',
-      [_canvas, optionsObject],
+    final query = faceapi.callMethod<JSObject>(
+      'detectAllFaces'.toJS,
+      _canvas,
+      optionsObject,
     );
     final withLandmarks =
-        js_util.callMethod<Object>(query, 'withFaceLandmarks', []);
+        query.callMethod<JSObject>('withFaceLandmarks'.toJS);
     final promise =
-        js_util.callMethod<Object>(withLandmarks, 'withFaceExpressions', []);
-    final jsArray = await js_util.promiseToFuture<Object>(promise);
-    final length = js_util.getProperty<int>(jsArray, 'length');
+        withLandmarks.callMethod<JSPromise<JSArray<JSObject>>>(
+      'withFaceExpressions'.toJS,
+    );
+    final jsArray = await promise.toDart;
+    final length = jsArray.length;
     return [
-      for (var i = 0; i < length; i++) js_util.getProperty<Object>(jsArray, i),
+      for (var i = 0; i < length; i++)
+        jsArray.getProperty<JSObject>(i.toString().toJS),
     ];
   }
 
@@ -343,9 +377,10 @@ class WebFaceLivenessController implements FaceLivenessController {
     }
 
     final detection = detections.first;
-    final detectionInfo = js_util.getProperty<Object>(detection, 'detection');
-    final box = _boxFromJs(js_util.getProperty<Object>(detectionInfo, 'box'));
-    final landmarks = js_util.getProperty<Object>(detection, 'landmarks');
+    final detectionInfo =
+        (detection as JSObject).getProperty<JSObject>('detection'.toJS);
+    final box = _boxFromJs(detectionInfo.getProperty<JSObject>('box'.toJS));
+    final landmarks = detection.getProperty<JSObject>('landmarks'.toJS);
     final isFacingForward = LivenessMath.isFacingForward(
       nose: _pointsFromMethod(landmarks, 'getNose'),
       leftEye: _pointsFromMethod(landmarks, 'getLeftEye'),
@@ -368,10 +403,13 @@ class WebFaceLivenessController implements FaceLivenessController {
   }
 
   Future<void> _advanceLiveness(Object detection) async {
-    final detectionInfo = js_util.getProperty<Object>(detection, 'detection');
-    final box = _boxFromJs(js_util.getProperty<Object>(detectionInfo, 'box'));
-    final landmarks = js_util.getProperty<Object>(detection, 'landmarks');
-    final expressions = js_util.getProperty<Object>(detection, 'expressions');
+    final detectionObject = detection as JSObject;
+    final detectionInfo =
+        detectionObject.getProperty<JSObject>('detection'.toJS);
+    final box = _boxFromJs(detectionInfo.getProperty<JSObject>('box'.toJS));
+    final landmarks = detectionObject.getProperty<JSObject>('landmarks'.toJS);
+    final expressions =
+        detectionObject.getProperty<JSObject>('expressions'.toJS);
 
     if (_state.stage == LivenessStage.lookStraight &&
         _state.isValidFaceDetected &&
@@ -433,17 +471,17 @@ class WebFaceLivenessController implements FaceLivenessController {
   }
 
   Future<void> _captureSnapshot() async {
-    final blob = await _canvas.toBlob('image/jpeg', 0.9);
+    final blob = await _canvasToBlob(_canvas, 'image/jpeg', 0.9);
     if (blob == null) {
       throw StateError('Unable to capture snapshot.');
     }
 
     if (_state.snapshotObjectUrl != null) {
-      html.Url.revokeObjectUrl(_state.snapshotObjectUrl!);
+      web.URL.revokeObjectURL(_state.snapshotObjectUrl!);
     }
     _snapshotBlob = blob;
     _setState(_state.copyWith(
-      snapshotObjectUrl: html.Url.createObjectUrl(blob),
+      snapshotObjectUrl: web.URL.createObjectURL(blob),
     ));
   }
 
@@ -487,32 +525,18 @@ class WebFaceLivenessController implements FaceLivenessController {
     onError('Liveness timed out. Please try again.');
   }
 
-  Future<Uint8List> _blobToBytes(html.Blob blob) async {
-    final reader = html.FileReader();
-    final completer = Completer<Uint8List>();
-    reader.onError.first.then((_) {
-      if (!completer.isCompleted) {
-        completer.completeError(StateError('Failed to read blob.'));
-      }
-    });
-    reader.onLoadEnd.first.then((_) {
-      final result = reader.result;
-      if (result is ByteBuffer) {
-        completer.complete(Uint8List.view(result));
-      } else {
-        completer.completeError(StateError('Unexpected blob result type.'));
-      }
-    });
-    reader.readAsArrayBuffer(blob);
-    return completer.future;
+  Future<Uint8List> _blobToBytes(web.Blob blob) async {
+    final buffer = await blob.arrayBuffer().toDart;
+    return Uint8List.view(buffer.toDart);
   }
 
   List<FacePoint> _pointsFromMethod(Object target, String methodName) {
-    final jsArray = js_util.callMethod<Object>(target, methodName, []);
-    final length = js_util.getProperty<int>(jsArray, 'length');
+    final jsArray =
+        (target as JSObject).callMethod<JSArray<JSObject>>(methodName.toJS);
+    final length = jsArray.length;
     return [
       for (var i = 0; i < length; i++)
-        _pointFromJs(js_util.getProperty<Object>(jsArray, i)),
+        _pointFromJs(jsArray.getProperty<JSObject>(i.toString().toJS)),
     ];
   }
 
@@ -530,11 +554,7 @@ class WebFaceLivenessController implements FaceLivenessController {
   }
 
   double _numberProperty(Object target, String property) {
-    final value = js_util.getProperty<Object?>(target, property);
-    if (value is num) {
-      return value.toDouble();
-    }
-    return double.tryParse(value.toString()) ?? 0;
+    return (target as JSObject).getProperty<JSNumber>(property.toJS).toDartDouble;
   }
 
   String _userMessageForError(Object error) {
@@ -560,6 +580,59 @@ class WebFaceLivenessController implements FaceLivenessController {
     _state = state;
     onStateChanged(_state);
   }
+}
+
+Future<void> _waitForEvent(web.EventTarget target, String type) {
+  final completer = Completer<void>();
+  late JSFunction listener;
+  listener = ((JSAny? _) {
+    target.removeEventListener(type, listener);
+    if (!completer.isCompleted) {
+      completer.complete();
+    }
+  }).toJS;
+  target.addEventListener(type, listener);
+  return completer.future;
+}
+
+void _addEventListener(
+  JSObject target,
+  String type,
+  void Function(JSAny? event) listener,
+) {
+  target.callMethod<JSAny?>(
+    'addEventListener'.toJS,
+    type.toJS,
+    listener.toJS,
+  );
+}
+
+Future<web.Blob?> _canvasToBlob(
+  web.HTMLCanvasElement canvas,
+  String type,
+  double quality,
+) {
+  final completer = Completer<web.Blob?>();
+  final callback = ((JSAny? blob) {
+    if (!completer.isCompleted) {
+      completer.complete(blob as web.Blob?);
+    }
+  }).toJS;
+  (canvas as JSObject).callMethod<JSAny?>(
+    'toBlob'.toJS,
+    callback,
+    type.toJS,
+    quality.toJS,
+  );
+  return completer.future;
+}
+
+web.Blob _createBlob(List<web.Blob> chunks, String type) {
+  final blobCtor = globalContext.getProperty<JSObject>('Blob'.toJS);
+  return blobCtor.callAsConstructor<web.Blob>(
+    chunks.toJS,
+    {'type': type}.jsify() as JSObject,
+  );
 }
 
 FaceLivenessController createFaceLivenessController({

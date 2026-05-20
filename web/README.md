@@ -1,5 +1,8 @@
 # Web setup
 
+This package targets Flutter `>=3.44.0` and Dart `>=3.12.0`. Browser APIs are
+implemented with `package:web` plus `dart:js_interop`, not `dart:html`.
+
 Add face-api.js to the hosting app's `web/index.html` before Flutter boots:
 
 ```html

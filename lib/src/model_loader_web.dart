@@ -1,5 +1,5 @@
-import 'dart:js' as js;
-import 'dart:js_util' as js_util;
+import 'dart:js_interop';
+import 'dart:js_interop_unsafe';
 
 import 'models.dart';
 
@@ -19,14 +19,14 @@ Future<void> preloadFaceLivenessModels({
 
   return _loadingModelUrls.putIfAbsent(modelUrl, () async {
     try {
-      final faceapi = js.context['faceapi'];
-      if (faceapi == null) {
+      final faceapi = globalContext.getProperty<JSAny?>('faceapi'.toJS);
+      if (faceapi == null || faceapi.isUndefinedOrNull) {
         throw StateError(
           'face-api.js was not found. Add the CDN script to web/index.html.',
         );
       }
 
-      final nets = js_util.getProperty<Object>(faceapi, 'nets');
+      final nets = (faceapi as JSObject).getProperty<JSObject>('nets'.toJS);
       await Future.wait([
         _loadNet(nets, 'tinyFaceDetector', modelUrl),
         _loadNet(nets, 'faceLandmark68Net', modelUrl),
@@ -45,8 +45,11 @@ Future<void> ensureFaceLivenessModelsLoaded(FaceDetectionOptions options) {
   return preloadFaceLivenessModels(modelUrl: options.modelUrl);
 }
 
-Future<void> _loadNet(Object nets, String netName, String modelUrl) {
-  final net = js_util.getProperty<Object>(nets, netName);
-  final promise = js_util.callMethod<Object>(net, 'loadFromUri', [modelUrl]);
-  return js_util.promiseToFuture<void>(promise);
+Future<void> _loadNet(JSObject nets, String netName, String modelUrl) {
+  final net = nets.getProperty<JSObject>(netName.toJS);
+  final promise = net.callMethod<JSPromise<JSAny>>(
+    'loadFromUri'.toJS,
+    modelUrl.toJS,
+  );
+  return promise.toDart.then((_) {});
 }

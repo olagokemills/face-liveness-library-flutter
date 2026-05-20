@@ -11,6 +11,38 @@ import 'liveness_math.dart';
 import 'model_loader.dart';
 import 'models.dart';
 
+@JS('MediaRecorder')
+extension type _MediaRecorder(JSObject _) implements JSObject {
+  external factory _MediaRecorder(web.MediaStream stream, [JSObject options]);
+
+  external String get state;
+
+  external String get mimeType;
+
+  external void start();
+
+  external void stop();
+
+  external void addEventListener(String type, JSFunction listener);
+}
+
+@JS('MediaRecorder.isTypeSupported')
+external bool _isMediaRecorderTypeSupported(String mimeType);
+
+extension type _BlobEvent(JSObject _) implements JSObject {
+  external web.Blob? get data;
+}
+
+@JS('faceapi.TinyFaceDetectorOptions')
+extension type _TinyFaceDetectorOptions(JSObject _) implements JSObject {
+  external factory _TinyFaceDetectorOptions(JSObject options);
+}
+
+@JS('Blob')
+extension type _Blob(web.Blob _) implements web.Blob {
+  external factory _Blob(JSArray<JSAny?> parts, [JSObject options]);
+}
+
 class WebFaceLivenessController implements FaceLivenessController {
   WebFaceLivenessController({
     required this.options,
@@ -46,7 +78,7 @@ class WebFaceLivenessController implements FaceLivenessController {
 
   late final String _viewType;
   web.MediaStream? _stream;
-  JSObject? _mediaRecorder;
+  _MediaRecorder? _mediaRecorder;
   final List<web.Blob> _recordedChunks = [];
   Completer<web.Blob?>? _recordingStopCompleter;
   web.Blob? _snapshotBlob;
@@ -117,7 +149,7 @@ class WebFaceLivenessController implements FaceLivenessController {
   void dispose() {
     _disposed = true;
     _stopFaceDetection();
-    _stream?.getTracks().forEach((track) => track.stop());
+    _stopStreamTracks(_stream);
     if (_state.snapshotObjectUrl != null) {
       web.URL.revokeObjectURL(_state.snapshotObjectUrl!);
     }
@@ -163,46 +195,35 @@ class WebFaceLivenessController implements FaceLivenessController {
     try {
       final vp9 = 'video/webm;codecs=vp9';
       final vp8 = 'video/webm;codecs=vp8';
-      final mediaRecorderCtor =
-          globalContext.getProperty<JSObject>('MediaRecorder'.toJS);
-      final mimeType = mediaRecorderCtor.callMethod<JSBoolean>(
-        'isTypeSupported'.toJS,
-        vp9.toJS,
-      ).toDart
+      final mimeType = _isMediaRecorderTypeSupported(vp9)
           ? vp9
-          : mediaRecorderCtor.callMethod<JSBoolean>(
-              'isTypeSupported'.toJS,
-              vp8.toJS,
-            ).toDart
+          : _isMediaRecorderTypeSupported(vp8)
               ? vp8
               : '';
 
       _recordedChunks.clear();
       _recordingStopCompleter = Completer<web.Blob?>();
       _mediaRecorder = mimeType.isEmpty
-          ? mediaRecorderCtor.callAsConstructor<JSObject>(_stream!)
-          : mediaRecorderCtor.callAsConstructor<JSObject>(
-              _stream!,
-              {'mimeType': mimeType}.jsify() as JSObject,
-            );
-      _addEventListener(_mediaRecorder!, 'dataavailable', (event) {
-        final data = (event as JSObject).getProperty<web.Blob?>('data'.toJS);
+          ? _MediaRecorder(_stream!)
+          : _MediaRecorder(_stream!, {'mimeType': mimeType}.jsify() as JSObject);
+      _mediaRecorder!.addEventListener('dataavailable', ((JSAny? event) {
+        final data = _BlobEvent(event as JSObject).data;
         if (data != null && data.size > 0) {
           _recordedChunks.add(data);
         }
-      });
-      _addEventListener(_mediaRecorder!, 'stop', (_) {
+      }).toJS);
+      _mediaRecorder!.addEventListener('stop', ((JSAny? _) {
         _videoBlob = _recordedChunks.isEmpty
             ? null
             : _createBlob(
                 _recordedChunks,
-                _mediaRecorder!.getProperty<JSString>('mimeType'.toJS).toDart,
+                _mediaRecorder!.mimeType,
               );
         if (!(_recordingStopCompleter?.isCompleted ?? true)) {
           _recordingStopCompleter!.complete(_videoBlob);
         }
-      });
-      _mediaRecorder!.callMethod<JSAny?>('start'.toJS);
+      }).toJS);
+      _mediaRecorder!.start();
     } catch (_) {
       _videoBlob = null;
       _recordingStopCompleter = Completer<web.Blob?>()..complete(null);
@@ -211,16 +232,15 @@ class WebFaceLivenessController implements FaceLivenessController {
 
   Future<void> _stopCamera() async {
     await _stopRecording();
-    _stream?.getTracks().forEach((track) => track.stop());
+    _stopStreamTracks(_stream);
     _stream = null;
     _video.srcObject = null;
   }
 
   Future<web.Blob?> _stopRecording() async {
     final recorder = _mediaRecorder;
-    if (recorder != null &&
-        recorder.getProperty<JSString>('state'.toJS).toDart != 'inactive') {
-      recorder.callMethod<JSAny?>('stop'.toJS);
+    if (recorder != null && recorder.state != 'inactive') {
+      recorder.stop();
     }
     return _recordingStopCompleter?.future ?? Future.value(_videoBlob);
   }
@@ -336,9 +356,7 @@ class WebFaceLivenessController implements FaceLivenessController {
 
   Future<List<Object>> _runFaceApiDetection() async {
     final faceapi = globalContext.getProperty<JSObject>('faceapi'.toJS);
-    final detectorOptionsCtor =
-        faceapi.getProperty<JSObject>('TinyFaceDetectorOptions'.toJS);
-    final optionsObject = detectorOptionsCtor.callAsConstructor<JSObject>(
+    final optionsObject = _TinyFaceDetectorOptions(
       {
           'inputSize': 224,
           'scoreThreshold': options.scoreThreshold,
@@ -595,18 +613,6 @@ Future<void> _waitForEvent(web.EventTarget target, String type) {
   return completer.future;
 }
 
-void _addEventListener(
-  JSObject target,
-  String type,
-  void Function(JSAny? event) listener,
-) {
-  target.callMethod<JSAny?>(
-    'addEventListener'.toJS,
-    type.toJS,
-    listener.toJS,
-  );
-}
-
 Future<web.Blob?> _canvasToBlob(
   web.HTMLCanvasElement canvas,
   String type,
@@ -628,11 +634,19 @@ Future<web.Blob?> _canvasToBlob(
 }
 
 web.Blob _createBlob(List<web.Blob> chunks, String type) {
-  final blobCtor = globalContext.getProperty<JSObject>('Blob'.toJS);
-  return blobCtor.callAsConstructor<web.Blob>(
-    chunks.toJS,
-    {'type': type}.jsify() as JSObject,
-  );
+  final jsChunks = chunks.map<JSAny?>((chunk) => chunk as JSAny).toList().toJS;
+  return _Blob(jsChunks, {'type': type}.jsify() as JSObject);
+}
+
+void _stopStreamTracks(web.MediaStream? stream) {
+  if (stream == null) {
+    return;
+  }
+
+  final tracks = stream.getTracks();
+  for (var i = 0; i < tracks.length; i++) {
+    tracks.getProperty<web.MediaStreamTrack>(i.toString().toJS).stop();
+  }
 }
 
 FaceLivenessController createFaceLivenessController({

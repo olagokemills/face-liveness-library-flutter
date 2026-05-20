@@ -236,7 +236,7 @@ class _CameraFrame extends StatelessWidget {
                     decoration: BoxDecoration(
                       color: state.isValidFaceDetected
                           ? Colors.green.shade700
-                          : Colors.black.withOpacity(0.7),
+                          : Colors.black.withValues(alpha: 0.7),
                       borderRadius: BorderRadius.circular(20),
                     ),
                     child: Padding(

@@ -1,0 +1,21 @@
+name: face_validator_flt
+description: Flutter web face liveness scaffold inspired by ugx-face-liveness.
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: ">=3.4.0 <4.0.0"
+  flutter: ">=3.22.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  lints: ^4.0.0
+
+flutter:
+  assets:
+    - assets/face-liveness/models/

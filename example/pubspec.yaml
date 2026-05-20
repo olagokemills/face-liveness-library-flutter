@@ -1,0 +1,22 @@
+name: face_validator_flt_example
+description: Example app for face_validator_flt.
+publish_to: none
+
+environment:
+  sdk: ">=3.4.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  face_validator_flt:
+    path: ..
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  lints: ^4.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/face-liveness/models/
